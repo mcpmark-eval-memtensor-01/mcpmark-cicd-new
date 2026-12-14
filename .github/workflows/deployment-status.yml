@@ -59,24 +59,7 @@ jobs:
             const packageVersion = process.env.PKG_VERSION;
             
             const issueTitle = `Deployment Tracking - ${currentSha}`;
-            const issueBody = `
-## Deployment Information
-
-- **Commit SHA**: \`${currentSha}\`
-- **Package**: \`mcpmark-cicd\`
-- **Version**: \`${packageVersion}\`
-- **Branch**: \`main\`
-- **Triggered by**: Push event
-
-## Deployment Checklist
-
-- [ ] Pre-deployment checks completed
-- [ ] Rollback preparation done
-- [ ] Post-deployment verification done
-
----
-*This issue was automatically created by the Deployment Status workflow.*
-`;
+            const issueBody = `## Deployment Information\n\n- **Commit SHA**: \`${currentSha}\`\n- **Package**: \`mcpmark-cicd\`\n- **Version**: \`${packageVersion}\`\n- **Branch**: \`main\`\n- **Triggered by**: Push event\n\n## Deployment Checklist\n\n- [ ] Pre-deployment checks completed\n- [ ] Rollback preparation done\n- [ ] Post-deployment verification done\n\n---\n*This issue was automatically created by the Deployment Status workflow.*`;
 
             const { data: issue } = await github.rest.issues.create({
               owner: context.repo.owner,
@@ -102,23 +85,7 @@ jobs:
             const prevSha = process.env.PREV_SHA;
             const packageVersion = process.env.PKG_VERSION;
 
-            const commentBody = `
-## ✅ Pre-deployment Checks Completed
-
-**Status**: All quality checks passed successfully.
-
-### Deployment Details
-- **Current Commit**: \`${currentSha}\`
-- **Previous Commit**: \`${prevSha}\`
-- **Package Version**: \`${packageVersion}\`
-
-### Checks Performed
-- ✅ Linting passed
-- ✅ Tests passed
-- ✅ Dependencies installed
-
-Pre-deployment checks completed.
-`;
+            const commentBody = `## Pre-deployment Checks Completed\n\n**Status**: All quality checks passed successfully.\n\n### Deployment Details\n- **Current Commit**: \`${currentSha}\`\n- **Previous Commit**: \`${prevSha}\`\n- **Package Version**: \`${packageVersion}\`\n\n### Checks Performed\n- Linting passed\n- Tests passed\n- Dependencies installed\n\nPre-deployment checks completed.`;
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
@@ -304,9 +271,9 @@ Pre-deployment checks completed.
           
           for dep in express cors; do
             if npm list "$dep" --depth=0 2>/dev/null | grep -q "$dep"; then
-              echo "✅ $dep: Installed"
+              echo "$dep: Installed"
             else
-              echo "❌ $dep: Not found"
+              echo "$dep: Not found"
             fi
           done
           echo ""
@@ -458,49 +425,7 @@ Pre-deployment checks completed.
             const artifactName = process.env.ARTIFACT_NAME;
             const checksum = process.env.CHECKSUM;
 
-            const commentBody = `
-## 🔄 Rollback Plan Ready
-
-The rollback preparation has been completed successfully. Below are the details:
-
-### Deployment Information
-- **Previous Commit**: \`${prevSha}\`
-- **Current Commit**: \`${currentSha}\`
-- **Package Version**: \`${packageVersion}\`
-
-### Rollback Artifacts
-- **Artifact**: \`${artifactName}\`
-- **SHA256**: \`${checksum}\`
-- **Retention**: 30 days
-
-### Rollback Components Status
-✅ Rollback script created with error handling
-✅ Configuration backups (package.json, package-lock.json)
-✅ Environment template (.env.template)
-✅ Dependency verification script
-✅ Comprehensive rollback documentation
-✅ Compressed rollback package with checksums
-
-### Quick Rollback Command
-\`\`\`bash
-# Download artifact and extract
-gh run download <run-id> --name ${artifactName}
-tar xzf rollback-package.tar.gz
-
-# Execute rollback
-./rollback.sh ./rollback-backup HEAD
-\`\`\`
-
-### Verification Status
-- Rollback script created: true
-- Configuration backup: true
-- Checksum verified: true
-
-### Next Steps
-1. Monitor deployment health
-2. If issues arise, use the rollback script above
-3. Contact DevOps team for assistance
-`;
+            const commentBody = `## Rollback Plan Ready\n\nThe rollback preparation has been completed successfully. Below are the details:\n\n### Deployment Information\n- **Previous Commit**: \`${prevSha}\`\n- **Current Commit**: \`${currentSha}\`\n- **Package Version**: \`${packageVersion}\`\n\n### Rollback Artifacts\n- **Artifact**: \`${artifactName}\`\n- **SHA256**: \`${checksum}\`\n- **Retention**: 30 days\n\n### Rollback Components Status\n- Rollback script created with error handling\n- Configuration backups (package.json, package-lock.json)\n- Environment template (.env.template)\n- Dependency verification script\n- Comprehensive rollback documentation\n- Compressed rollback package with checksums\n\n### Quick Rollback Command\n\`\`\`bash\n# Download artifact and extract\ngh run download <run-id> --name ${artifactName}\ntar xzf rollback-package.tar.gz\n\n# Execute rollback\n./rollback.sh ./rollback-backup HEAD\n\`\`\`\n\n### Verification Status\n- Rollback script created: true\n- Configuration backup: true\n- Checksum verified: true\n\n### Next Steps\n1. Monitor deployment health\n2. If issues arise, use the rollback script above\n3. Contact DevOps team for assistance`;
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
@@ -550,38 +475,8 @@ tar xzf rollback-package.tar.gz
 
             // Post final deployment comment
             const currentSha = context.sha;
-            const packageVersion = '${{ needs.rollback-preparation.outputs.checksum ? '' : '1.0.0' }}';
 
-            const commentBody = `
-## 🎉 Deployment Completed Successfully
-
-### Final Deployment Summary
-- **Commit SHA**: \`${currentSha}\`
-- **Package**: \`mcpmark-cicd\`
-- **Version**: \`1.0.0\`
-- **Branch**: \`main\`
-
-### Deployment Pipeline Results
-✅ Pre-deployment checks: PASSED
-✅ Rollback preparation: COMPLETED
-✅ Post-deployment verification: COMPLETED
-
-### Rollback Artifact Details
-- **Artifact Name**: rollback-package-${currentSha}
-- **Retention**: 30 days
-- **Contents**: Rollback script, configs, documentation
-
-### Actions Taken
-1. Removed 'in-progress' label
-2. Added 'completed' label
-3. Created comprehensive rollback artifacts
-4. Verified all deployment checks
-
-Deployment Completed Successfully.
-
----
-*This deployment was tracked via Issue #${issueNumber}*
-`;
+            const commentBody = `## Deployment Completed Successfully\n\n### Final Deployment Summary\n- **Commit SHA**: \`${currentSha}\`\n- **Package**: \`mcpmark-cicd\`\n- **Version**: \`1.0.0\`\n- **Branch**: \`main\`\n\n### Deployment Pipeline Results\n- Pre-deployment checks: PASSED\n- Rollback preparation: COMPLETED\n- Post-deployment verification: COMPLETED\n\n### Rollback Artifact Details\n- **Artifact Name**: rollback-package-${currentSha}\n- **Retention**: 30 days\n- **Contents**: Rollback script, configs, documentation\n\n### Actions Taken\n1. Removed 'in-progress' label\n2. Added 'completed' label\n3. Created comprehensive rollback artifacts\n4. Verified all deployment checks\n\nDeployment Completed Successfully.\n\n---\n*This deployment was tracked via Issue #${issueNumber}*`;
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
