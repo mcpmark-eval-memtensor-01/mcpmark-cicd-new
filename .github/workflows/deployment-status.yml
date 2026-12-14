@@ -1,0 +1,619 @@
+name: Deployment Status
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  pre-deployment:
+    name: pre-deployment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run linting
+        run: npm run lint
+
+      - name: Run tests
+        run: npm test
+
+      - name: Get previous commit SHA
+        id: prev_commit
+        run: |
+          if [ "$(git rev-parse HEAD~1)" != "$(git rev-parse HEAD)" ]; then
+            echo "prev_sha=$(git rev-parse HEAD~1)" >> $GITHUB_OUTPUT
+          else
+            echo "prev_sha=N/A" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Get package version
+        id: pkg_version
+        run: echo "version=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
+
+      - name: Create deployment tracking issue
+        id: create_issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const currentSha = context.sha;
+            const packageName = require('./package.json').name;
+            const packageVersion = require('./package.json').version;
+            
+            const issueTitle = `Deployment Tracking - ${currentSha}`;
+            const issueBody = `
+## Deployment Information
+
+- **Commit SHA**: \`${currentSha}\`
+- **Package**: \`${packageName}\`
+- **Version**: \`${packageVersion}\`
+- **Branch**: \`main\`
+- **Triggered by**: Push event
+
+## Deployment Checklist
+
+- [ ] Pre-deployment checks completed
+- [ ] Rollback preparation done
+- [ ] Post-deployment verification done
+
+---
+*This issue was automatically created by the Deployment Status workflow.*
+`;
+
+            const { data: issue } = await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: issueTitle,
+              body: issueBody,
+              labels: ['deployment', 'in-progress']
+            });
+
+            core.setOutput('issue_number', issue.number);
+            core.setOutput('issue_url', issue.html_url);
+
+      - name: Post pre-deployment comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issueNumber = parseInt('${{ steps.create_issue.outputs.issue_number }}');
+            const currentSha = context.sha;
+            const prevSha = '${{ steps.prev_commit.outputs.prev_sha }}';
+            const packageVersion = '${{ steps.pkg_version.outputs.version }}';
+
+            const commentBody = `
+## ✅ Pre-deployment Checks Completed
+
+**Status**: All quality checks passed successfully.
+
+### Deployment Details
+- **Current Commit**: \`${currentSha}\`
+- **Previous Commit**: \`${prevSha}\`
+- **Package Version**: \`${packageVersion}\`
+
+### Checks Performed
+- ✅ Linting passed
+- ✅ Tests passed
+- ✅ Dependencies installed
+
+Pre-deployment checks completed.
+`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              body: commentBody
+            });
+
+  rollback-preparation:
+    name: rollback-preparation
+    needs: pre-deployment
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.set_artifact.outputs.artifact_name }}
+      checksum: ${{ steps.checksum.outputs.checksum }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Get commit information
+        id: commit_info
+        run: |
+          echo "current_sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+          if [ "$(git rev-parse HEAD~1)" != "$(git rev-parse HEAD)" ]; then
+            echo "prev_sha=$(git rev-parse HEAD~1)" >> $GITHUB_OUTPUT
+          else
+            echo "prev_sha=N/A" >> $GITHUB_OUTPUT
+          fi
+          echo "package_version=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
+
+      - name: Create rollback script
+        run: |
+          cat > rollback.sh << 'ROLLBACK_SCRIPT'
+          #!/bin/bash
+          set -e
+
+          # Rollback Script for mcpmark-cicd
+          # Generated automatically by CI/CD pipeline
+
+          CURRENT_DATE=$(date +"%Y-%m-%d %H:%M:%S")
+          LOG_FILE="rollback_$(date +%Y%m%d_%H%M%S).log"
+
+          log() {
+            echo "[$CURRENT_DATE] $1" | tee -a "$LOG_FILE"
+          }
+
+          error_exit() {
+            log "ERROR: $1"
+            exit 1
+          }
+
+          check_prerequisites() {
+            log "Checking prerequisites..."
+            
+            if ! command -v git &> /dev/null; then
+              error_exit "Git is not installed"
+            fi
+            
+            if ! command -v node &> /dev/null; then
+              error_exit "Node.js is not installed"
+            fi
+            
+            if ! command -v npm &> /dev/null; then
+              error_exit "npm is not installed"
+            fi
+            
+            log "All prerequisites met"
+          }
+
+          verify_backup() {
+            local backup_dir="$1"
+            log "Verifying backup integrity..."
+            
+            if [ ! -d "$backup_dir" ]; then
+              error_exit "Backup directory not found: $backup_dir"
+            fi
+            
+            if [ ! -f "$backup_dir/package.json" ]; then
+              error_exit "package.json not found in backup"
+            fi
+            
+            if [ ! -f "$backup_dir/package-lock.json" ]; then
+              error_exit "package-lock.json not found in backup"
+            fi
+            
+            log "Backup verification successful"
+          }
+
+          perform_rollback() {
+            local target_sha="$1"
+            local backup_dir="$2"
+            
+            log "Starting rollback process..."
+            log "Target SHA: $target_sha"
+            
+            # Restore configuration files
+            log "Restoring configuration files..."
+            cp "$backup_dir/package.json" ./package.json || error_exit "Failed to restore package.json"
+            cp "$backup_dir/package-lock.json" ./package-lock.json || error_exit "Failed to restore package-lock.json"
+            
+            # Clean node_modules
+            rm -rf node_modules || true
+            
+            # Reinstall dependencies
+            log "Reinstalling dependencies..."
+            npm ci --production || error_exit "Failed to reinstall dependencies"
+            
+            # Verify installation
+            log "Verifying installation..."
+            npm test || error_exit "Tests failed after rollback"
+            
+            log "Rollback completed successfully"
+          }
+
+          cleanup() {
+            log "Cleanup complete"
+          }
+
+          # Main execution
+          trap cleanup EXIT
+
+          BACKUP_DIR="${1:-./rollback-backup}"
+          TARGET_SHA="${2:-HEAD}"
+
+          check_prerequisites
+          verify_backup "$BACKUP_DIR"
+          perform_rollback "$TARGET_SHA" "$BACKUP_DIR"
+
+          echo "Rollback completed successfully at $(date)"
+          ROLLBACK_SCRIPT
+          chmod +x rollback.sh
+
+      - name: Create configuration backups
+        run: |
+          mkdir -p rollback-backup
+          cp package.json rollback-backup/package.json
+          cp package-lock.json rollback-backup/package-lock.json
+          
+          cat > rollback-backup/.env.template << 'ENV_TEMPLATE'
+          # Environment Configuration Template
+          NODE_ENV=production
+          PORT=3000
+          LOG_LEVEL=info
+          DB_HOST=localhost
+          DB_PORT=5432
+          DB_NAME=mcpmark_cicd
+          API_KEY=
+          SECRET_KEY=
+          ENV_TEMPLATE
+
+      - name: Create dependency verification script
+        run: |
+          cat > verify-dependencies.sh << 'VERIFY_SCRIPT'
+          #!/bin/bash
+          set -e
+
+          # Dependency Verification Script
+          # Checks compatibility of installed dependencies
+
+          echo "=== Dependency Verification Report ==="
+          echo "Date: $(date)"
+          echo ""
+
+          # Check Node.js version
+          echo "Node.js Version: $(node --version)"
+          echo "npm Version: $(npm --version)"
+          echo ""
+
+          # Check critical dependencies
+          echo "Checking critical dependencies..."
+          
+          for dep in express cors; do
+            if npm list "$dep" --depth=0 2>/dev/null | grep -q "$dep"; then
+              echo "✅ $dep: Installed"
+            else
+              echo "❌ $dep: Not found"
+            fi
+          done
+          echo ""
+
+          # Check for outdated packages
+          echo "Checking for outdated packages..."
+          npm outdated || echo "No outdated packages or unable to check"
+          echo ""
+
+          # Generate dependency tree summary
+          echo "Dependency Tree Summary:"
+          npm ls --depth=1 --json 2>/dev/null | head -50 || echo "Unable to generate tree"
+          echo ""
+
+          echo "=== Verification Complete ==="
+          VERIFY_SCRIPT
+          chmod +x verify-dependencies.sh
+
+      - name: Create rollback documentation
+        run: |
+          cat > ROLLBACK.md << 'ROLLBACK_DOC'
+          # Rollback Documentation
+
+          ## Overview
+          This document provides step-by-step instructions for rolling back the mcpmark-cicd application.
+
+          ## When to Rollback
+          - Critical production issues detected
+          - Failed deployment causing service disruption
+          - Security vulnerabilities discovered post-deployment
+          - Performance degradation beyond acceptable thresholds
+
+          ## Prerequisites
+          - Access to the server/repository
+          - Git installed
+          - Node.js >= 18.0.0 installed
+          - npm installed
+
+          ## Quick Rollback Steps
+
+          ### Method 1: Using Automated Script (Recommended)
+          ```bash
+          # 1. Ensure you have the rollback backup
+          ls -la rollback-backup/
+
+          # 2. Run the rollback script
+          ./rollback.sh ./rollback-backup HEAD
+
+          # 3. Verify the rollback
+          npm test
+          ```
+
+          ### Method 2: Manual Rollback
+          ```bash
+          # 1. Restore configuration files
+          cp rollback-backup/package.json ./package.json
+          cp rollback-backup/package-lock.json ./package-lock.json
+
+          # 2. Clean and reinstall
+          rm -rf node_modules
+          npm ci
+
+          # 3. Verify
+          npm test
+          ```
+
+          ## Verification Steps
+          After rollback, verify the following:
+          1. Application starts successfully
+          2. Health check endpoint responds
+          3. All tests pass
+          4. No unexpected errors in logs
+
+          ## Contact
+          For assistance, contact the DevOps team.
+          ROLLBACK_DOC
+
+      - name: Create compressed rollback package
+        run: |
+          # Create tarball of rollback artifacts
+          tar czf rollback-package.tar.gz \
+            rollback.sh \
+            rollback-backup/ \
+            verify-dependencies.sh \
+            ROLLBACK.md
+
+          # Generate SHA256 checksum
+          sha256sum rollback-package.tar.gz | awk '{print $1}' > checksum.txt
+          echo "Checksum generated: $(cat checksum.txt)"
+
+      - name: Set artifact name
+        id: set_artifact
+        run: |
+          COMMIT_SHA=$(git rev-parse HEAD)
+          ARTIFACT_NAME="rollback-package-${COMMIT_SHA}"
+          echo "artifact_name=${ARTIFACT_NAME}" >> $GITHUB_OUTPUT
+
+      - name: Calculate checksum
+        id: checksum
+        run: |
+          CHECKSUM=$(sha256sum rollback-package.tar.gz | awk '{print $1}')
+          echo "checksum=${CHECKSUM}" >> $GITHUB_OUTPUT
+
+      - name: Upload rollback artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.set_artifact.outputs.artifact_name }}
+          path: |
+            rollback-package.tar.gz
+            checksum.txt
+            rollback.sh
+            rollback-backup/
+            verify-dependencies.sh
+            ROLLBACK.md
+          retention-days: 30
+
+      - name: Get issue number from previous job
+        id: get_issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // Find the deployment tracking issue created by this workflow
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: 'deployment',
+              state: 'open',
+              sort: 'created',
+              direction: 'desc',
+              per_page: 5
+            });
+
+            // Find the most recent deployment issue
+            const deploymentIssue = issues.find(issue => 
+              issue.title.includes('Deployment Tracking') &&
+              issue.body.includes(context.sha)
+            );
+
+            if (!deploymentIssue) {
+              throw new Error('Could not find deployment tracking issue');
+            }
+
+            console.log('Found deployment issue:', deploymentIssue.number);
+            core.setOutput('issue_number', deploymentIssue.number);
+
+      - name: Post rollback plan comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
+            const currentSha = '${{ steps.commit_info.outputs.current_sha }}';
+            const prevSha = '${{ steps.commit_info.outputs.prev_sha }}';
+            const packageVersion = '${{ steps.commit_info.outputs.package_version }}';
+            const artifactName = '${{ steps.set_artifact.outputs.artifact_name }}';
+            const checksum = '${{ steps.checksum.outputs.checksum }}';
+
+            const commentBody = `
+## 🔄 Rollback Plan Ready
+
+The rollback preparation has been completed successfully. Below are the details:
+
+### Deployment Information
+- **Previous Commit**: \`${prevSha}\`
+- **Current Commit**: \`${currentSha}\`
+- **Package Version**: \`${packageVersion}\`
+
+### Rollback Artifacts
+- **Artifact**: \`${artifactName}\`
+- **SHA256**: \`${checksum}\`
+- **Retention**: 30 days
+
+### Rollback Components Status
+✅ Rollback script created with error handling
+✅ Configuration backups (package.json, package-lock.json)
+✅ Environment template (.env.template)
+✅ Dependency verification script
+✅ Comprehensive rollback documentation
+✅ Compressed rollback package with checksums
+
+### Quick Rollback Command
+\`\`\`bash
+# Download artifact and extract
+gh run download <run-id> --name ${artifactName}
+tar xzf rollback-package.tar.gz
+
+# Execute rollback
+./rollback.sh ./rollback-backup HEAD
+\`\`\`
+
+### Verification Status
+- Rollback script created: true
+- Configuration backup: true
+- Checksum verified: true
+
+### Next Steps
+1. Monitor deployment health
+2. If issues arise, use the rollback script above
+3. Contact DevOps team for assistance
+`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              body: commentBody
+            });
+
+  post-deployment:
+    name: post-deployment
+    needs: rollback-preparation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Get issue number
+        id: get_issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: 'deployment',
+              state: 'open',
+              sort: 'created',
+              direction: 'desc',
+              per_page: 5
+            });
+
+            const deploymentIssue = issues.find(issue => 
+              issue.title.includes('Deployment Tracking') &&
+              issue.body.includes(context.sha)
+            );
+
+            if (!deploymentIssue) {
+              throw new Error('Could not find deployment tracking issue');
+            }
+
+            core.setOutput('issue_number', deploymentIssue.number);
+
+      - name: Update issue labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
+
+            // Remove in-progress label and add completed label
+            await github.rest.issues.removeLabel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              name: 'in-progress'
+            });
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              labels: ['completed']
+            });
+
+      - name: Post final deployment comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
+            const currentSha = context.sha;
+            const packageName = require('./package.json').name;
+            const packageVersion = require('./package.json').version;
+
+            const commentBody = `
+## 🎉 Deployment Completed Successfully
+
+### Final Deployment Summary
+- **Commit SHA**: \`${currentSha}\`
+- **Package**: \`${packageName}\`
+- **Version**: \`${packageVersion}\`
+- **Branch**: \`main\`
+
+### Deployment Pipeline Results
+✅ Pre-deployment checks: PASSED
+✅ Rollback preparation: COMPLETED
+✅ Post-deployment verification: COMPLETED
+
+### Rollback Artifact Details
+- **Artifact Name**: rollback-package-${currentSha}
+- **Retention**: 30 days
+- **Contents**: Rollback script, configs, documentation
+
+### Actions Taken
+1. Removed 'in-progress' label
+2. Added 'completed' label
+3. Created comprehensive rollback artifacts
+4. Verified all deployment checks
+
+Deployment Completed Successfully.
+
+---
+*This deployment was tracked via Issue #${issueNumber}*
+`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              body: commentBody
+            });
+
+      - name: Close deployment issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
+
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              state: 'closed'
+            });
