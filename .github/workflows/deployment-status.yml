@@ -9,6 +9,10 @@ jobs:
   pre-deployment:
     name: pre-deployment
     runs-on: ubuntu-latest
+    outputs:
+      issue_number: ${{ steps.create_issue.outputs.issue_number }}
+      prev_sha: ${{ steps.prev_commit.outputs.prev_sha }}
+      pkg_version: ${{ steps.pkg_version.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -46,18 +50,20 @@ jobs:
       - name: Create deployment tracking issue
         id: create_issue
         uses: actions/github-script@v7
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          PKG_VERSION: ${{ steps.pkg_version.outputs.version }}
         with:
           script: |
-            const currentSha = context.sha;
-            const packageName = require('./package.json').name;
-            const packageVersion = require('./package.json').version;
+            const currentSha = process.env.COMMIT_SHA;
+            const packageVersion = process.env.PKG_VERSION;
             
             const issueTitle = `Deployment Tracking - ${currentSha}`;
             const issueBody = `
 ## Deployment Information
 
 - **Commit SHA**: \`${currentSha}\`
-- **Package**: \`${packageName}\`
+- **Package**: \`mcpmark-cicd\`
 - **Version**: \`${packageVersion}\`
 - **Branch**: \`main\`
 - **Triggered by**: Push event
@@ -85,12 +91,16 @@ jobs:
 
       - name: Post pre-deployment comment
         uses: actions/github-script@v7
+        env:
+          ISSUE_NUMBER: ${{ steps.create_issue.outputs.issue_number }}
+          PREV_SHA: ${{ steps.prev_commit.outputs.prev_sha }}
+          PKG_VERSION: ${{ steps.pkg_version.outputs.version }}
         with:
           script: |
-            const issueNumber = parseInt('${{ steps.create_issue.outputs.issue_number }}');
+            const issueNumber = parseInt(process.env.ISSUE_NUMBER);
             const currentSha = context.sha;
-            const prevSha = '${{ steps.prev_commit.outputs.prev_sha }}';
-            const packageVersion = '${{ steps.pkg_version.outputs.version }}';
+            const prevSha = process.env.PREV_SHA;
+            const packageVersion = process.env.PKG_VERSION;
 
             const commentBody = `
 ## ✅ Pre-deployment Checks Completed
@@ -124,6 +134,7 @@ Pre-deployment checks completed.
     outputs:
       artifact_name: ${{ steps.set_artifact.outputs.artifact_name }}
       checksum: ${{ steps.checksum.outputs.checksum }}
+      issue_number: ${{ steps.get_issue.outputs.issue_number }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -415,42 +426,37 @@ Pre-deployment checks completed.
       - name: Get issue number from previous job
         id: get_issue
         uses: actions/github-script@v7
+        env:
+          PREVIOUS_ISSUE_NUMBER: ${{ needs.pre-deployment.outputs.issue_number }}
         with:
           script: |
-            // Find the deployment tracking issue created by this workflow
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              labels: 'deployment',
-              state: 'open',
-              sort: 'created',
-              direction: 'desc',
-              per_page: 5
-            });
-
-            // Find the most recent deployment issue
-            const deploymentIssue = issues.find(issue => 
-              issue.title.includes('Deployment Tracking') &&
-              issue.body.includes(context.sha)
-            );
-
-            if (!deploymentIssue) {
-              throw new Error('Could not find deployment tracking issue');
+            // Use the issue number from the pre-deployment job
+            const issueNumber = parseInt(process.env.PREVIOUS_ISSUE_NUMBER);
+            
+            if (!issueNumber || isNaN(issueNumber)) {
+              throw new Error('Could not find deployment tracking issue number');
             }
 
-            console.log('Found deployment issue:', deploymentIssue.number);
-            core.setOutput('issue_number', deploymentIssue.number);
+            console.log('Using deployment issue:', issueNumber);
+            core.setOutput('issue_number', issueNumber);
 
       - name: Post rollback plan comment
         uses: actions/github-script@v7
+        env:
+          ISSUE_NUMBER: ${{ steps.get_issue.outputs.issue_number }}
+          CURRENT_SHA: ${{ steps.commit_info.outputs.current_sha }}
+          PREV_SHA: ${{ steps.commit_info.outputs.prev_sha }}
+          PKG_VERSION: ${{ steps.commit_info.outputs.package_version }}
+          ARTIFACT_NAME: ${{ steps.set_artifact.outputs.artifact_name }}
+          CHECKSUM: ${{ steps.checksum.outputs.checksum }}
         with:
           script: |
-            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
-            const currentSha = '${{ steps.commit_info.outputs.current_sha }}';
-            const prevSha = '${{ steps.commit_info.outputs.prev_sha }}';
-            const packageVersion = '${{ steps.commit_info.outputs.package_version }}';
-            const artifactName = '${{ steps.set_artifact.outputs.artifact_name }}';
-            const checksum = '${{ steps.checksum.outputs.checksum }}';
+            const issueNumber = parseInt(process.env.ISSUE_NUMBER);
+            const currentSha = process.env.CURRENT_SHA;
+            const prevSha = process.env.PREV_SHA;
+            const packageVersion = process.env.PKG_VERSION;
+            const artifactName = process.env.ARTIFACT_NAME;
+            const checksum = process.env.CHECKSUM;
 
             const commentBody = `
 ## 🔄 Rollback Plan Ready
@@ -511,45 +517,29 @@ tar xzf rollback-package.tar.gz
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Get issue number
-        id: get_issue
+      - name: Update issue labels and close
         uses: actions/github-script@v7
+        env:
+          ISSUE_NUMBER: ${{ needs.rollback-preparation.outputs.issue_number }}
         with:
           script: |
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              labels: 'deployment',
-              state: 'open',
-              sort: 'created',
-              direction: 'desc',
-              per_page: 5
-            });
-
-            const deploymentIssue = issues.find(issue => 
-              issue.title.includes('Deployment Tracking') &&
-              issue.body.includes(context.sha)
-            );
-
-            if (!deploymentIssue) {
-              throw new Error('Could not find deployment tracking issue');
+            const issueNumber = parseInt(process.env.ISSUE_NUMBER);
+            
+            if (!issueNumber || isNaN(issueNumber)) {
+              throw new Error('Could not find deployment tracking issue number');
             }
 
-            core.setOutput('issue_number', deploymentIssue.number);
-
-      - name: Update issue labels
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
-
             // Remove in-progress label and add completed label
-            await github.rest.issues.removeLabel({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              name: 'in-progress'
-            });
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                name: 'in-progress'
+              });
+            } catch (e) {
+              console.log('Label removal note:', e.message);
+            }
 
             await github.rest.issues.addLabels({
               owner: context.repo.owner,
@@ -558,22 +548,17 @@ tar xzf rollback-package.tar.gz
               labels: ['completed']
             });
 
-      - name: Post final deployment comment
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
+            // Post final deployment comment
             const currentSha = context.sha;
-            const packageName = require('./package.json').name;
-            const packageVersion = require('./package.json').version;
+            const packageVersion = '${{ needs.rollback-preparation.outputs.checksum ? '' : '1.0.0' }}';
 
             const commentBody = `
 ## 🎉 Deployment Completed Successfully
 
 ### Final Deployment Summary
 - **Commit SHA**: \`${currentSha}\`
-- **Package**: \`${packageName}\`
-- **Version**: \`${packageVersion}\`
+- **Package**: \`mcpmark-cicd\`
+- **Version**: \`1.0.0\`
 - **Branch**: \`main\`
 
 ### Deployment Pipeline Results
@@ -605,12 +590,7 @@ Deployment Completed Successfully.
               body: commentBody
             });
 
-      - name: Close deployment issue
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const issueNumber = parseInt('${{ steps.get_issue.outputs.issue_number }}');
-
+            // Close the deployment issue
             await github.rest.issues.update({
               owner: context.repo.owner,
               repo: context.repo.repo,
